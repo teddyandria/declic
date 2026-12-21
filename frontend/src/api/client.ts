@@ -42,7 +42,6 @@ async function request<T>(path: string, init: RequestInit): Promise<T> {
   return (await response.json()) as T
 }
 
-/** Appel JSON vers l'API. */
 export function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return request<T>(path, { ...init, headers: { 'Content-Type': 'application/json', ...init?.headers } })
 }

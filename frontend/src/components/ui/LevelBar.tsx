@@ -4,7 +4,6 @@ type LevelBarProps = {
   label: string
 }
 
-/** Barre continue (lilas) pour la progression vers le niveau suivant. */
 export function LevelBar({ value, max, label }: LevelBarProps) {
   const percent = max > 0 ? Math.min(100, (value / max) * 100) : 0
   return (

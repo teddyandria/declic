@@ -5,7 +5,6 @@ type FieldProps = InputHTMLAttributes<HTMLInputElement> & {
   hint?: string
 }
 
-/** Champ de formulaire : libellé au-dessus, aide courte en dessous. */
 export function Field({ label, hint, id, ...props }: FieldProps) {
   const inputId = id ?? props.name
   return (
