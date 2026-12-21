@@ -13,9 +13,9 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Literal
 
-from openai import OpenAI
+import litellm
 from PIL import Image, ImageOps, UnidentifiedImageError
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from app.config import settings
 
@@ -28,6 +28,7 @@ VRAI_FAUX = ("Vrai", "Faux")
 PHOTO_MAX_WIDTH = 1600
 
 logger = logging.getLogger(__name__)
+litellm.suppress_debug_info = True  # pas de bandeaux LiteLLM dans les logs : nos erreurs suffisent
 
 
 class CardDraft(BaseModel):
@@ -117,55 +118,79 @@ def clean_deck(deck: Deck) -> list[CardDraft]:
     return cards[:MAX_CARDS]
 
 
-def get_client() -> OpenAI:
-    # Timeout explicite : par défaut le SDK peut attendre 10 min, l'ado ne doit jamais rester bloqué.
-    return OpenAI(api_key=settings.openai_api_key or None, timeout=60, max_retries=1)
+def complete(model: str, messages: list[dict[str, object]], **options: object) -> litellm.ModelResponse:
+    """Appel au LLM via LiteLLM : même syntaxe quel que soit le fournisseur (OpenAI, Mistral…).
+
+    Si le modèle principal échoue (panne, quota…), LiteLLM réessaie avec les modèles de secours.
+    Timeout explicite : l'ado ne doit jamais rester bloqué.
+    """
+    try:
+        return litellm.completion(
+            model=model,
+            messages=messages,
+            fallbacks=settings.fallback_models(),
+            timeout=60,
+            num_retries=1,
+            **options,
+        )
+    except Exception as error:  # réseau, quota, clé invalide… sur tous les modèles
+        raise GenerationError(str(error)) from error
+
+
+def call_cost(response: litellm.ModelResponse) -> float:
+    """Coût en $ d'un appel, d'après la grille de prix fournie avec LiteLLM (0 si modèle inconnu)."""
+    try:
+        return litellm.completion_cost(completion_response=response)
+    except Exception:
+        return 0.0
 
 
 @dataclass
 class DeckCall:
-    """Un appel de génération mesuré : le deck brut, la durée et les tokens facturés."""
+    """Un appel de génération mesuré : le deck brut, le modèle qui a répondu, la durée, les tokens, le coût."""
 
     deck: Deck
+    model: str
     seconds: float
     input_tokens: int
-    cached_tokens: int
     output_tokens: int
+    cost_usd: float
 
 
 def request_deck_measured(lesson_text: str) -> DeckCall:
-    """Appel brut au LLM (sortie structurée Pydantic), avant tout nettoyage, avec durée et tokens."""
+    """Appel brut au LLM (sortie structurée Pydantic), avant tout nettoyage, avec ses mesures."""
     start = time.perf_counter()
-    try:
-        completion = get_client().chat.completions.parse(
-            model=settings.llm_model,
-            temperature=0.2,
-            messages=[
-                {"role": "system", "content": DECK_PROMPT},
-                {"role": "user", "content": f"Leçon :\n\n{lesson_text}"},
-            ],
-            response_format=Deck,
-        )
-    except Exception as error:  # réseau, quota, clé invalide…
-        raise GenerationError(str(error)) from error
+    response = complete(
+        settings.llm_model,
+        [
+            {"role": "system", "content": DECK_PROMPT},
+            {"role": "user", "content": f"Leçon :\n\n{lesson_text}"},
+        ],
+        temperature=0.2,
+        response_format=Deck,
+    )
     seconds = time.perf_counter() - start
 
-    deck = completion.choices[0].message.parsed
-    if deck is None:
+    content = response.choices[0].message.content
+    if not content:
         raise GenerationError("Réponse vide ou refus du modèle")
+    try:
+        deck = Deck.model_validate_json(content)
+    except ValidationError as error:
+        raise GenerationError("Réponse du modèle mal formée") from error
 
-    usage = getattr(completion, "usage", None)
-    details = getattr(usage, "prompt_tokens_details", None)
+    usage = getattr(response, "usage", None)
     call = DeckCall(
         deck=deck,
+        model=response.model or settings.llm_model,
         seconds=seconds,
         input_tokens=getattr(usage, "prompt_tokens", 0) or 0,
-        cached_tokens=getattr(details, "cached_tokens", 0) or 0,
         output_tokens=getattr(usage, "completion_tokens", 0) or 0,
+        cost_usd=call_cost(response),
     )
     logger.info(
-        "Génération : %.1f s, %d tokens entrée, %d tokens sortie",
-        call.seconds, call.input_tokens, call.output_tokens,
+        "Génération : %s, %.1f s, %d + %d tokens, %.5f $",
+        call.model, call.seconds, call.input_tokens, call.output_tokens, call.cost_usd,
     )
     return call
 
@@ -206,22 +231,20 @@ def prepare_photo(data: bytes) -> bytes:
 def transcribe_photo(data: bytes) -> str:
     """Photo de leçon → texte. Renvoie "" si rien n'est lisible."""
     jpeg = base64.b64encode(prepare_photo(data)).decode()
-    try:
-        completion = get_client().chat.completions.create(
-            model=settings.llm_vision_model,
-            temperature=0,
-            messages=[
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": PHOTO_PROMPT},
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{jpeg}"}},
-                    ],
-                }
-            ],
-        )
-    except Exception as error:
-        raise GenerationError(str(error)) from error
+    response = complete(
+        settings.llm_vision_model,
+        [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": PHOTO_PROMPT},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{jpeg}"}},
+                ],
+            }
+        ],
+        temperature=0,
+    )
+    logger.info("Transcription : %s, %.5f $", response.model, call_cost(response))
 
-    text = (completion.choices[0].message.content or "").strip()
+    text = (response.choices[0].message.content or "").strip()
     return "" if "AUCUN_TEXTE" in text else text

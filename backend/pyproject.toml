@@ -6,14 +6,16 @@ dependencies = [
     "alembic>=1.20.0",
     "fastapi>=0.143.1",
     "fsrs>=6.3.2",
-    "openai>=3.31.0",
+    "litellm>=1.114.2",
     "pillow>=12.3.0",
     "psycopg[binary]>=3.3.6",
     "pwdlib[argon2]>=0.3.1",
     "pydantic-settings>=2.16.0",
     "pyjwt>=2.15.1",
+    "python-dotenv>=1.2.4",
     "python-multipart>=0.0.32",
     "sqlmodel>=0.0.48",
+    "tenacity>=9.2.1",
     "uvicorn[standard]>=0.54.0",
 ]
 
