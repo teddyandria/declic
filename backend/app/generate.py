@@ -26,6 +26,9 @@ MAX_BLANK_WORDS = 2
 BLANK = "___"
 VRAI_FAUX = ("Vrai", "Faux")
 PHOTO_MAX_WIDTH = 1600
+# Délai max par modèle. Pas de nouvel essai : on bascule tout de suite sur le secours.
+# Pire cas (principal et secours bloqués) : 2 × 25 s.
+LLM_TIMEOUT_SECONDS = 25
 
 logger = logging.getLogger(__name__)
 litellm.suppress_debug_info = True  # pas de bandeaux LiteLLM dans les logs : nos erreurs suffisent
@@ -121,16 +124,15 @@ def clean_deck(deck: Deck) -> list[CardDraft]:
 def complete(model: str, messages: list[dict[str, object]], **options: object) -> litellm.ModelResponse:
     """Appel au LLM via LiteLLM : même syntaxe quel que soit le fournisseur (OpenAI, Mistral…).
 
-    Si le modèle principal échoue (panne, quota…), LiteLLM réessaie avec les modèles de secours.
-    Timeout explicite : l'ado ne doit jamais rester bloqué.
+    Si le modèle principal échoue ou dépasse le délai (panne, quota…), LiteLLM passe aux modèles de secours.
     """
     try:
         return litellm.completion(
             model=model,
             messages=messages,
             fallbacks=settings.fallback_models(),
-            timeout=60,
-            num_retries=1,
+            timeout=LLM_TIMEOUT_SECONDS,
+            num_retries=0,
             **options,
         )
     except Exception as error:  # réseau, quota, clé invalide… sur tous les modèles
