@@ -11,3 +11,7 @@ __pycache__/
 node_modules/
 dist/
 .DS_Store
+
+# Docs perso et rapports générés
+PREP_ENTRETIEN.md
+backend/eval/out/
