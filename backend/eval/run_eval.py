@@ -1,10 +1,14 @@
 """Génère les cartes des leçons de référence et écrit un rapport lisible par leçon dans eval/out/.
 
 À relancer après chaque changement de prompt ou de modèle, puis comparer avec `git diff eval/out/`.
+Mesure aussi la latence et le coût de chaque génération (résumé en fin de sortie).
 
-    uv run python eval/run_eval.py
+    uv run python eval/run_eval.py             # 1 génération par leçon
+    uv run python eval/run_eval.py --runs 3    # 3 générations par leçon : chiffres plus stables
 """
 
+import argparse
+import statistics
 import sys
 from collections import Counter
 from datetime import date
@@ -13,11 +17,29 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # pour importer app/
 
 from app.config import settings  # noqa: E402
-from app.generate import MAX_CARDS, CardDraft, clean_card, count_words, request_deck  # noqa: E402
+from app.generate import MAX_CARDS, CardDraft, DeckCall, clean_card, count_words, request_deck_measured  # noqa: E402
 
 EVAL_DIR = Path(__file__).resolve().parent
 LESSONS_DIR = EVAL_DIR / "lessons"
 OUT_DIR = EVAL_DIR / "out"
+
+# Prix OpenAI en $ par million de tokens : (entrée, entrée en cache, sortie).
+# À vérifier sur https://openai.com/api/pricing quand on change de modèle.
+PRICES_PER_MILLION: dict[str, tuple[float, float, float]] = {
+    "gpt-4.1-mini": (0.40, 0.10, 1.60),
+    "gpt-4.1-nano": (0.10, 0.025, 0.40),
+    "gpt-4.1": (2.00, 0.50, 8.00),
+    "gpt-4o-mini": (0.15, 0.075, 0.60),
+}
+
+
+def cost_usd(call: DeckCall) -> float | None:
+    prices = PRICES_PER_MILLION.get(settings.llm_model)
+    if prices is None:
+        return None
+    price_in, price_cached, price_out = prices
+    uncached = call.input_tokens - call.cached_tokens
+    return (uncached * price_in + call.cached_tokens * price_cached + call.output_tokens * price_out) / 1_000_000
 
 
 def format_card(index: int, card: CardDraft) -> str:
@@ -29,10 +51,11 @@ def format_card(index: int, card: CardDraft) -> str:
     return "\n".join(lines)
 
 
-def evaluate(lesson_path: Path) -> tuple[int, int]:
-    """Écrit eval/out/<leçon>.md et renvoie (cartes gardées, cartes générées)."""
+def evaluate(lesson_path: Path) -> tuple[int, DeckCall]:
+    """Écrit eval/out/<leçon>.md et renvoie (cartes gardées, appel mesuré)."""
     text = lesson_path.read_text(encoding="utf-8")
-    deck = request_deck(text)
+    call = request_deck_measured(text)
+    deck = call.deck
 
     kept: list[CardDraft] = []
     rejected: list[CardDraft] = []
@@ -69,14 +92,39 @@ def evaluate(lesson_path: Path) -> tuple[int, int]:
     ]
 
     (OUT_DIR / f"{lesson_path.stem}.md").write_text("\n".join(report), encoding="utf-8")
-    return len(kept), len(deck.cards)
+    return len(kept), call
+
+
+def print_summary(calls: list[DeckCall]) -> None:
+    seconds = sorted(c.seconds for c in calls)
+    p95 = seconds[min(len(seconds) - 1, round(0.95 * (len(seconds) - 1)))]
+    print(f"\n── Coût et latence ({len(calls)} générations, modèle {settings.llm_model}) ──")
+    print(f"Latence   : médiane {statistics.median(seconds):.1f} s · moyenne {statistics.mean(seconds):.1f} s"
+          f" · p95 {p95:.1f} s · max {seconds[-1]:.1f} s")
+    print(f"Tokens    : {statistics.mean(c.input_tokens for c in calls):.0f} en entrée"
+          f" · {statistics.mean(c.output_tokens for c in calls):.0f} en sortie (moyenne par leçon)")
+    costs = [cost for c in calls if (cost := cost_usd(c)) is not None]
+    if costs:
+        mean = statistics.mean(costs)
+        print(f"Coût      : {mean:.5f} $ par leçon · {mean * 1000:.2f} $ pour 1 000 leçons")
+    else:
+        print(f"Coût      : prix inconnu pour {settings.llm_model}, ajoute-le dans PRICES_PER_MILLION")
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--runs", type=int, default=1, help="générations par leçon (le rapport garde la dernière)")
+    args = parser.parse_args()
+
     OUT_DIR.mkdir(exist_ok=True)
+    calls: list[DeckCall] = []
     for lesson_path in sorted(LESSONS_DIR.glob("*.txt")):
-        kept, total = evaluate(lesson_path)
-        print(f"{lesson_path.stem:32} {kept:2} cartes gardées / {total} générées")
+        for _ in range(args.runs):
+            kept, call = evaluate(lesson_path)
+            calls.append(call)
+            print(f"{lesson_path.stem:32} {kept:2} cartes gardées / {len(call.deck.cards)} générées"
+                  f" · {call.seconds:4.1f} s · {call.input_tokens} + {call.output_tokens} tokens")
+    print_summary(calls)
     print(f"\nRapports dans {OUT_DIR.relative_to(Path.cwd()) if OUT_DIR.is_relative_to(Path.cwd()) else OUT_DIR}")
 
 

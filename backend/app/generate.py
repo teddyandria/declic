@@ -8,7 +8,9 @@ import io
 import logging
 import random
 import re
+import time
 import unicodedata
+from dataclasses import dataclass
 from typing import Literal
 
 from openai import OpenAI
@@ -120,8 +122,20 @@ def get_client() -> OpenAI:
     return OpenAI(api_key=settings.openai_api_key or None, timeout=60, max_retries=1)
 
 
-def request_deck(lesson_text: str) -> Deck:
-    """Appel brut au LLM (sortie structurée Pydantic), avant tout nettoyage."""
+@dataclass
+class DeckCall:
+    """Un appel de génération mesuré : le deck brut, la durée et les tokens facturés."""
+
+    deck: Deck
+    seconds: float
+    input_tokens: int
+    cached_tokens: int
+    output_tokens: int
+
+
+def request_deck_measured(lesson_text: str) -> DeckCall:
+    """Appel brut au LLM (sortie structurée Pydantic), avant tout nettoyage, avec durée et tokens."""
+    start = time.perf_counter()
     try:
         completion = get_client().chat.completions.parse(
             model=settings.llm_model,
@@ -134,11 +148,30 @@ def request_deck(lesson_text: str) -> Deck:
         )
     except Exception as error:  # réseau, quota, clé invalide…
         raise GenerationError(str(error)) from error
+    seconds = time.perf_counter() - start
 
     deck = completion.choices[0].message.parsed
     if deck is None:
         raise GenerationError("Réponse vide ou refus du modèle")
-    return deck
+
+    usage = getattr(completion, "usage", None)
+    details = getattr(usage, "prompt_tokens_details", None)
+    call = DeckCall(
+        deck=deck,
+        seconds=seconds,
+        input_tokens=getattr(usage, "prompt_tokens", 0) or 0,
+        cached_tokens=getattr(details, "cached_tokens", 0) or 0,
+        output_tokens=getattr(usage, "completion_tokens", 0) or 0,
+    )
+    logger.info(
+        "Génération : %.1f s, %d tokens entrée, %d tokens sortie",
+        call.seconds, call.input_tokens, call.output_tokens,
+    )
+    return call
+
+
+def request_deck(lesson_text: str) -> Deck:
+    return request_deck_measured(lesson_text).deck
 
 
 def generate_deck(lesson_text: str) -> list[CardDraft]:
