@@ -1,7 +1,9 @@
+import litellm
 import pytest
 from fastapi.testclient import TestClient
 
 from app import generate
+from app.config import settings
 from app.generate import CardDraft, Deck, GenerationError, clean_deck, normalize
 
 LESSON = {"title": "La cellule", "text": "La cellule est l'unité de base du vivant. Elle a un noyau."}
@@ -88,19 +90,37 @@ def test_route_generate_lecon_inconnue_404(client: TestClient) -> None:
     assert client.post("/lessons/999/generate").status_code == 404
 
 
+def fake_response(content: str | None) -> litellm.ModelResponse:
+    return litellm.ModelResponse(model="gpt-4.1-mini", choices=[{"message": {"role": "assistant", "content": content}}])
+
+
 def test_generate_deck_n_envoie_que_le_texte(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, object] = {}
 
-    class FakeCompletions:
-        def parse(self, **kwargs: object) -> object:
-            captured.update(kwargs)
-            message = type("M", (), {"parsed": Deck(cards=[qcm()])})
-            return type("C", (), {"choices": [type("Ch", (), {"message": message})]})
+    def fake_completion(**kwargs: object) -> litellm.ModelResponse:
+        captured.update(kwargs)
+        return fake_response(Deck(cards=[qcm()]).model_dump_json())
 
-    fake_client = type("Client", (), {"chat": type("Chat", (), {"completions": FakeCompletions()})})
-    monkeypatch.setattr(generate, "get_client", lambda: fake_client)
+    monkeypatch.setattr(litellm, "completion", fake_completion)
 
     cards = generate.generate_deck("Texte de la leçon")
     assert len(cards) == 1
     assert captured["temperature"] == 0.2
     assert "Texte de la leçon" in str(captured["messages"])
+    assert captured["fallbacks"] == settings.fallback_models()
+
+
+def test_reponse_vide_ou_mal_formee_donne_generation_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    for content in (None, '{"cards": "pas une liste"}'):
+        monkeypatch.setattr(litellm, "completion", lambda content=content, **_: fake_response(content))
+        with pytest.raises(GenerationError):
+            generate.request_deck("Texte")
+
+
+def test_panne_de_tous_les_modeles_donne_generation_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def down(**_: object) -> litellm.ModelResponse:
+        raise litellm.APIConnectionError(message="panne", llm_provider="openai", model="gpt-4.1-mini")
+
+    monkeypatch.setattr(litellm, "completion", down)
+    with pytest.raises(GenerationError):
+        generate.request_deck("Texte")
