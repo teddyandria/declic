@@ -18,7 +18,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # pour importer app/
 
 from app.config import settings  # noqa: E402
-from app.generate import MAX_CARDS, CardDraft, DeckCall, clean_card, count_words, request_deck_measured  # noqa: E402
+from app.generate import MAX_CARDS, CardDraft, DeckCall, clean_card, is_grounded, request_deck_measured  # noqa: E402
+from app.text import count_words  # noqa: E402
 
 EVAL_DIR = Path(__file__).resolve().parent
 LESSONS_DIR = EVAL_DIR / "lessons"
@@ -33,20 +34,24 @@ def format_card(index: int, card: CardDraft) -> str:
     return "\n".join(lines)
 
 
-def evaluate(lesson_path: Path) -> tuple[int, DeckCall]:
-    """Écrit eval/out/<leçon>.md et renvoie (cartes gardées, appel mesuré)."""
+def evaluate(lesson_path: Path) -> tuple[int, int, DeckCall]:
+    """Écrit eval/out/<leçon>.md et renvoie (cartes gardées, cartes hors leçon, appel mesuré)."""
     text = lesson_path.read_text(encoding="utf-8")
     call = request_deck_measured(text)
     deck = call.deck
 
     kept: list[CardDraft] = []
     rejected: list[CardDraft] = []
+    ungrounded: list[CardDraft] = []
     for draft in deck.cards:
         card = clean_card(draft)
-        if card:
-            kept.append(card)
-        else:
+        if card is None:
             rejected.append(draft)
+        elif not is_grounded(card, text):
+            ungrounded.append(card)
+            print(f"  hors leçon ? {card.question} → {card.answer}")
+        else:
+            kept.append(card)
     kept = kept[:MAX_CARDS]
     types = Counter(card.type for card in kept)
 
@@ -64,6 +69,9 @@ def evaluate(lesson_path: Path) -> tuple[int, DeckCall]:
     ]
     if rejected:
         report += ["", "## Écartées par la validation", "", *(format_card(i, c) for i, c in enumerate(rejected, 1))]
+    if ungrounded:
+        report += ["", "## Écartées par le garde-fou : réponse absente de la leçon", "",
+                   *(format_card(i, c) for i, c in enumerate(ungrounded, 1))]
     report += [
         "",
         "## À vérifier à la main",
@@ -75,10 +83,10 @@ def evaluate(lesson_path: Path) -> tuple[int, DeckCall]:
     ]
 
     (OUT_DIR / f"{lesson_path.stem}.md").write_text("\n".join(report), encoding="utf-8")
-    return len(kept), call
+    return len(kept), len(ungrounded), call
 
 
-def print_summary(calls: list[DeckCall], kept_counts: list[int]) -> None:
+def print_summary(calls: list[DeckCall], kept_counts: list[int], ungrounded: int) -> None:
     seconds = sorted(c.seconds for c in calls)
     p95 = seconds[min(len(seconds) - 1, round(0.95 * (len(seconds) - 1)))]
     print(f"\n── Coût et latence ({len(calls)} générations, modèle {settings.llm_model}) ──")
@@ -87,6 +95,9 @@ def print_summary(calls: list[DeckCall], kept_counts: list[int]) -> None:
     print(f"Tokens    : {statistics.mean(c.input_tokens for c in calls):.0f} en entrée"
           f" · {statistics.mean(c.output_tokens for c in calls):.0f} en sortie (moyenne par leçon)")
     print(f"Qualité   : {statistics.mean(kept_counts):.1f} cartes valides sur {MAX_CARDS} (moyenne par leçon)")
+    generated = sum(len(c.deck.cards) for c in calls)
+    print(f"Hors leçon: {ungrounded} cartes écartées par le garde-fou sur {generated} générées"
+          f" ({100 * ungrounded / generated:.0f} %)")
     mean = statistics.mean(c.cost_usd for c in calls)
     print(f"Coût      : {mean:.5f} $ par leçon · {mean * 1000:.2f} $ pour 1 000 leçons")
     # OpenAI renvoie le nom daté (« gpt-4.1-mini-2025-04-14 ») : on compare le début.
@@ -106,14 +117,16 @@ def main() -> None:
     OUT_DIR.mkdir(exist_ok=True)
     calls: list[DeckCall] = []
     kept_counts: list[int] = []
+    ungrounded_total = 0
     for lesson_path in sorted(LESSONS_DIR.glob("*.txt")):
         for _ in range(args.runs):
-            kept, call = evaluate(lesson_path)
+            kept, ungrounded, call = evaluate(lesson_path)
+            ungrounded_total += ungrounded
             calls.append(call)
             kept_counts.append(kept)
             print(f"{lesson_path.stem:32} {kept:2} cartes gardées / {len(call.deck.cards)} générées"
                   f" · {call.seconds:4.1f} s · {call.input_tokens} + {call.output_tokens} tokens")
-    print_summary(calls, kept_counts)
+    print_summary(calls, kept_counts, ungrounded_total)
     print(f"\nRapports dans {OUT_DIR.relative_to(Path.cwd()) if OUT_DIR.is_relative_to(Path.cwd()) else OUT_DIR}")
 
 

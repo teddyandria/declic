@@ -3,6 +3,7 @@ from sqlmodel import col, select
 
 from app.auth import CurrentUser, SessionDep
 from app.generate import GenerationError, InvalidImageError, generate_deck, transcribe_photo
+from app.guardrails import GuardrailError
 from app.models import Card, Lesson, User
 from app.scheduler import is_mastered
 from app.schemas import CardRead, LessonCreate, LessonDetail, LessonSummary, Transcription
@@ -83,6 +84,8 @@ def generate_cards(lesson_id: int, session: SessionDep, user: CurrentUser) -> Le
     lesson = get_owned_lesson(session, lesson_id, user)
     try:
         drafts = generate_deck(lesson.text)
+    except GuardrailError as refused:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(refused))
     except GenerationError:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "La génération a raté. Réessaie dans un instant.")
     if not drafts:

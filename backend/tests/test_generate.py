@@ -4,9 +4,11 @@ from fastapi.testclient import TestClient
 
 from app import generate
 from app.config import settings
-from app.generate import CardDraft, Deck, GenerationError, clean_deck, normalize
+from app.generate import CardDraft, Deck, GenerationError, clean_deck
+from app.text import normalize
 
 LESSON = {"title": "La cellule", "text": "La cellule est l'unité de base du vivant. Elle a un noyau."}
+TEXT = LESSON["text"] + " L'atome, le tissu et l'organe sont d'autres niveaux."
 
 
 def qcm(**overrides: object) -> CardDraft:
@@ -26,27 +28,27 @@ def test_normalize() -> None:
 
 
 def test_qcm_valide_garde_ses_4_choix_melanges() -> None:
-    [card] = clean_deck(Deck(cards=[qcm()]))
+    [card] = clean_deck(Deck(cards=[qcm()]), TEXT)
     assert sorted(card.choices) == sorted(qcm().choices)
     assert card.answer in card.choices
 
 
 def test_qcm_reponse_absente_des_choix_ecarte() -> None:
-    assert clean_deck(Deck(cards=[qcm(answer="Le virus")])) == []
+    assert clean_deck(Deck(cards=[qcm(answer="Le virus")]), TEXT) == []
 
 
 def test_qcm_avec_3_choix_ecarte() -> None:
-    assert clean_deck(Deck(cards=[qcm(choices=["La cellule", "L'atome", "Le tissu"])])) == []
+    assert clean_deck(Deck(cards=[qcm(choices=["La cellule", "L'atome", "Le tissu"])]), TEXT) == []
 
 
 def test_question_trop_longue_ecartee() -> None:
     long_question = " ".join(["mot"] * 16) + " ?"
-    assert clean_deck(Deck(cards=[qcm(question=long_question)])) == []
+    assert clean_deck(Deck(cards=[qcm(question=long_question)]), TEXT) == []
 
 
 def test_vrai_faux_normalise_la_reponse() -> None:
     draft = CardDraft(type="vrai_faux", question="La cellule a un noyau.", answer="vrai", choices=[], explanation="Oui.")
-    [card] = clean_deck(Deck(cards=[draft]))
+    [card] = clean_deck(Deck(cards=[draft]), TEXT)
     assert card.answer == "Vrai"
 
 
@@ -54,7 +56,7 @@ def test_trou_sans_blanc_ou_reponse_longue_ecarte() -> None:
     ok = CardDraft(type="trou", question="La ___ est l'unité du vivant.", answer="cellule", choices=[], explanation="Base.")
     sans_blanc = ok.model_copy(update={"question": "La cellule est l'unité du vivant."})
     trop_long = ok.model_copy(update={"answer": "petite cellule ronde"})
-    assert clean_deck(Deck(cards=[ok, sans_blanc, trop_long])) == [ok]
+    assert clean_deck(Deck(cards=[ok, sans_blanc, trop_long]), TEXT) == [ok]
 
 
 def test_route_generate_enregistre_les_cartes(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -103,10 +105,10 @@ def test_generate_deck_n_envoie_que_le_texte(monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setattr(litellm, "completion", fake_completion)
 
-    cards = generate.generate_deck("Texte de la leçon")
+    cards = generate.generate_deck(TEXT)
     assert len(cards) == 1
     assert captured["temperature"] == 0.2
-    assert "Texte de la leçon" in str(captured["messages"])
+    assert TEXT in str(captured["messages"])
     assert captured["fallbacks"] == settings.fallback_models()
 
 
