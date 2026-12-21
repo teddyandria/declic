@@ -6,7 +6,7 @@ from app.config import settings
 from app.routers import admin, cards, lessons, me, session
 
 
-# Les tables sont créées et modifiées par Alembic (uv run alembic upgrade head), plus au démarrage.
+# Les tables sont gérées par Alembic : uv run alembic upgrade head
 app = FastAPI(title="Déclic API")
 
 app.add_middleware(

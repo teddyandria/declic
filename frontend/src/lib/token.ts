@@ -26,7 +26,7 @@ export function clearToken(): void {
   try {
     localStorage.removeItem(KEY)
   } catch {
-    // rien à faire
+    // stockage indisponible
   }
   memoryToken = null
 }

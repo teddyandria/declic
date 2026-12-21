@@ -37,7 +37,6 @@ class Card(SQLModel, table=True):
     answer: str
     choices: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
     explanation: str
-    # État FSRS sérialisé (rempli en phase 3)
     fsrs_state: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
     created_at: datetime = Field(default_factory=now_utc, sa_type=DateTime(timezone=True))  # type: ignore[call-overload]
 

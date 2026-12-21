@@ -12,9 +12,6 @@ from app.guardrails import GuardrailError, answer_in_lesson, check_lesson_text, 
 REAL_MODERATION_FLAGS = guardrails.moderation_flags
 
 
-# --- Données personnelles ---
-
-
 def test_masque_email_telephone_et_nom() -> None:
     text = "Nom : Dupont\nPrénom : Léa\nlea.dupont@mail.fr — 06 12 34 56 78\nLa cellule a un noyau."
     masked = mask_personal_data(text)
@@ -27,9 +24,6 @@ def test_masque_email_telephone_et_nom() -> None:
 def test_garde_les_noms_propres_et_les_nombres_de_la_lecon() -> None:
     text = "Robespierre est guillotiné en 1794. Le nom de la figure : métaphore. 3² + 4² = 25"
     assert mask_personal_data(text) == text
-
-
-# --- Injection de prompt ---
 
 
 @pytest.mark.parametrize(
@@ -47,9 +41,7 @@ def test_injection_refusee(text: str) -> None:
 
 def test_lecon_normale_acceptee() -> None:
     check_lesson_text("Les règles de grammaire : le sujet s'accorde avec le verbe.")
-
-
-# --- Modération ---
+    check_lesson_text("Le héros ignore les règles du royaume et part seul.")
 
 
 def fake_moderation(monkeypatch: pytest.MonkeyPatch, **categories: bool) -> None:
@@ -78,8 +70,6 @@ def test_moderation_en_panne_laisse_passer(monkeypatch: pytest.MonkeyPatch) -> N
     assert REAL_MODERATION_FLAGS("La cellule a un noyau.") == set()
 
 
-# --- Sortie : réponse présente dans la leçon ---
-
 LESSON = "Une exagération frappe. Les cellules ont un noyau. L'hypoténuse est le plus long côté. Robespierre dirige la Terreur. Le carré est égal à la somme."
 
 
@@ -91,9 +81,6 @@ def test_reponse_presente(answer: str) -> None:
 @pytest.mark.parametrize("answer", ["Danton", "la mitochondrie", "le noyau atomique"])
 def test_reponse_inventee(answer: str) -> None:
     assert not answer_in_lesson(answer, LESSON)
-
-
-# --- Route ---
 
 
 def test_route_generate_refuse_avec_un_message_clair(client: TestClient) -> None:

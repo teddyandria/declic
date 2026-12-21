@@ -7,7 +7,6 @@ type VraiFauxProps = {
   onSelect: (choice: string) => void
 }
 
-/** Vrai / Faux : deux grosses tuiles côte à côte. */
 export function VraiFaux({ selected, correctAnswer, onSelect }: VraiFauxProps) {
   return (
     <div className="flex gap-3" role="group" aria-label="Vrai ou faux">

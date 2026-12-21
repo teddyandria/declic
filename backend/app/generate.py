@@ -19,19 +19,17 @@ from app.config import settings
 from app.guardrails import answer_in_lesson, check_lesson_text, mask_personal_data
 from app.text import count_words, normalize
 
-ASKED_CARDS = 12  # on en demande plus : certaines seront écartées par clean_card
+ASKED_CARDS = 12  # on en demande plus : certaines seront écartées
 MAX_CARDS = 10
 MAX_QUESTION_WORDS = 15
 MAX_BLANK_WORDS = 2
 BLANK = "___"
 VRAI_FAUX = ("Vrai", "Faux")
 PHOTO_MAX_WIDTH = 1600
-# Délai max par modèle. Pas de nouvel essai : on bascule tout de suite sur le secours.
-# Pire cas (principal et secours bloqués) : 2 × 25 s.
-LLM_TIMEOUT_SECONDS = 25
+LLM_TIMEOUT_SECONDS = 25  # par modèle, puis bascule sur le secours
 
 logger = logging.getLogger(__name__)
-litellm.suppress_debug_info = True  # pas de bandeaux LiteLLM dans les logs : nos erreurs suffisent
+litellm.suppress_debug_info = True
 
 
 class CardDraft(BaseModel):
@@ -106,10 +104,7 @@ def clean_card(draft: CardDraft) -> CardDraft | None:
 
 
 def is_grounded(card: CardDraft, lesson_text: str) -> bool:
-    """Garde-fou de sortie : la réponse d'un QCM ou d'un texte à trous doit venir de la leçon.
-
-    Pas pour vrai/faux : la réponse est « Vrai » ou « Faux », et une affirmation fausse est voulue.
-    """
+    """La réponse doit venir de la leçon (sauf vrai/faux, dont la réponse est « Vrai » ou « Faux »)."""
     return card.type == "vrai_faux" or answer_in_lesson(card.answer, lesson_text)
 
 
@@ -121,10 +116,7 @@ def clean_deck(deck: Deck, lesson_text: str) -> list[CardDraft]:
 
 
 def complete(model: str, messages: list[dict[str, object]], **options: object) -> litellm.ModelResponse:
-    """Appel au LLM via LiteLLM : même syntaxe quel que soit le fournisseur (OpenAI, Mistral…).
-
-    Si le modèle principal échoue ou dépasse le délai (panne, quota…), LiteLLM passe aux modèles de secours.
-    """
+    """Appel au LLM via LiteLLM, avec bascule sur les modèles de secours en cas d'échec."""
     try:
         return litellm.completion(
             model=model,
@@ -134,22 +126,19 @@ def complete(model: str, messages: list[dict[str, object]], **options: object) -
             num_retries=0,
             **options,
         )
-    except Exception as error:  # réseau, quota, clé invalide… sur tous les modèles
+    except Exception as error:
         raise GenerationError(str(error)) from error
 
 
 def call_cost(response: litellm.ModelResponse) -> float:
-    """Coût en $ d'un appel, d'après la grille de prix fournie avec LiteLLM (0 si modèle inconnu)."""
     try:
         return litellm.completion_cost(completion_response=response)
-    except Exception:
+    except Exception:  # modèle absent de la grille de prix
         return 0.0
 
 
 @dataclass
 class DeckCall:
-    """Un appel de génération mesuré : le deck brut, le modèle qui a répondu, la durée, les tokens, le coût."""
-
     deck: Deck
     model: str
     seconds: float
@@ -158,11 +147,8 @@ class DeckCall:
     cost_usd: float
 
 
-def request_deck_measured(lesson_text: str) -> DeckCall:
-    """Appel brut au LLM (sortie structurée Pydantic), avant tout nettoyage, avec ses mesures.
-
-    Garde-fous d'entrée d'abord : données personnelles masquées, puis GuardrailError si le texte est refusé.
-    """
+def request_deck(lesson_text: str) -> DeckCall:
+    """Leçon → deck brut du LLM (avant nettoyage), avec durée, tokens et coût."""
     start = time.perf_counter()
     lesson_text = mask_personal_data(lesson_text)
     check_lesson_text(lesson_text)
@@ -175,39 +161,27 @@ def request_deck_measured(lesson_text: str) -> DeckCall:
         temperature=0.2,
         response_format=Deck,
     )
-    seconds = time.perf_counter() - start
-
-    content = response.choices[0].message.content
-    if not content:
-        raise GenerationError("Réponse vide ou refus du modèle")
     try:
-        deck = Deck.model_validate_json(content)
+        deck = Deck.model_validate_json(response.choices[0].message.content or "")
     except ValidationError as error:
-        raise GenerationError("Réponse du modèle mal formée") from error
+        raise GenerationError("Réponse vide ou mal formée") from error
 
     usage = getattr(response, "usage", None)
     call = DeckCall(
         deck=deck,
-        model=response.model or settings.llm_model,
-        seconds=seconds,
-        input_tokens=getattr(usage, "prompt_tokens", 0) or 0,
-        output_tokens=getattr(usage, "completion_tokens", 0) or 0,
+        model=response.model,
+        seconds=time.perf_counter() - start,
+        input_tokens=usage.prompt_tokens if usage else 0,
+        output_tokens=usage.completion_tokens if usage else 0,
         cost_usd=call_cost(response),
     )
-    logger.info(
-        "Génération : %s, %.1f s, %d + %d tokens, %.5f $",
-        call.model, call.seconds, call.input_tokens, call.output_tokens, call.cost_usd,
-    )
+    logger.info("Génération : %s, %.1f s, %.5f $", call.model, call.seconds, call.cost_usd)
     return call
-
-
-def request_deck(lesson_text: str) -> Deck:
-    return request_deck_measured(lesson_text).deck
 
 
 def generate_deck(lesson_text: str) -> list[CardDraft]:
     """Texte de la leçon → cartes valides, prêtes à enregistrer."""
-    return clean_deck(request_deck(lesson_text), lesson_text)
+    return clean_deck(request_deck(lesson_text).deck, lesson_text)
 
 
 PHOTO_PROMPT = """Cette photo montre une leçon (cahier, manuel ou fiche) d'un collégien.
@@ -253,5 +227,4 @@ def transcribe_photo(data: bytes) -> str:
     logger.info("Transcription : %s, %.5f $", response.model, call_cost(response))
 
     text = (response.choices[0].message.content or "").strip()
-    # L'ado relira ce texte puis l'enregistrera : on n'y garde pas son nom ni son téléphone.
     return "" if "AUCUN_TEXTE" in text else mask_personal_data(text)

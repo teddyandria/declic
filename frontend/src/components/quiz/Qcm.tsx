@@ -9,7 +9,6 @@ type QcmProps = {
   onSelect: (choice: string) => void
 }
 
-/** QCM : grandes tuiles empilées. */
 export function Qcm({ choices, selected, correctAnswer, onSelect }: QcmProps) {
   return (
     <div className="flex flex-col gap-3" role="group" aria-label="Choix de réponse">
