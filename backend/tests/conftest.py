@@ -17,6 +17,12 @@ from tests.helpers import Clock  # noqa: E402
 PASSWORD = "motdepasse123"
 
 
+@pytest.fixture(autouse=True)
+def no_network_moderation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Les tests n'appellent jamais la vraie API de modération : rien n'est signalé."""
+    monkeypatch.setattr("app.guardrails.moderation_flags", lambda text: set())
+
+
 # Par défaut : SQLite en mémoire (rapide). Pour rejouer la suite sur Postgres :
 #   TEST_DATABASE_URL=postgresql://declic:declic@localhost:5433/declic_test uv run pytest
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")

@@ -5,7 +5,7 @@ from sqlmodel import col, select
 
 from app.auth import CurrentUser, SessionDep
 from app.game import XP_SESSION_END, current_streak, level_info, next_streak, paris_today, xp_for_answer
-from app.generate import normalize
+from app.text import normalize
 from app.models import Card, Lesson, Review
 from app.routers.cards import get_owned_card
 from app.routers.lessons import get_owned_lesson
